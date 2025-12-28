@@ -14,6 +14,104 @@ import time
 import shutil
 import re
 
+# 全局标签翻译字典
+translations = {}
+
+# 全局历史标签集合
+history_tags = set()
+
+# 历史标签文件路径
+HISTORY_TAGS_FILE = "history_tags.json"
+
+def load_translations():
+    """加载Tags-zh.csv中的标签翻译字典"""
+    global translations
+    try:
+        # 获取当前脚本所在目录
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        csv_path = os.path.join(script_dir, "Tags-zh.csv")
+        
+        with open(csv_path, "r", encoding="utf-8") as f:
+            for line_num, line in enumerate(f, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                if "," not in line:
+                    print(f"警告: CSV第{line_num}行格式错误，缺少逗号")
+                    continue
+                en, zh = map(str.strip, line.split(",", 1))
+                if not en or not zh:
+                    print(f"警告: CSV第{line_num}行存在空字段")
+                    continue
+                translations[en] = zh
+    except Exception as e:
+        print(f"加载翻译文件失败: {e}")
+        translations = {}
+
+def load_history_tags():
+    """加载历史标签记录"""
+    global history_tags
+    try:
+        # 获取当前脚本所在目录
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        history_file = os.path.join(script_dir, HISTORY_TAGS_FILE)
+        
+        if os.path.exists(history_file):
+            with open(history_file, "r", encoding="utf-8") as f:
+                history_tags = set(json.load(f))
+    except Exception as e:
+        print(f"加载历史标签失败: {e}")
+        history_tags = set()
+
+def save_history_tags():
+    """保存历史标签记录"""
+    try:
+        # 获取当前脚本所在目录
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        history_file = os.path.join(script_dir, HISTORY_TAGS_FILE)
+        
+        with open(history_file, "w", encoding="utf-8") as f:
+            json.dump(list(history_tags), f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"保存历史标签失败: {e}")
+
+def update_history_tags(new_tags):
+    """更新历史标签记录"""
+    global history_tags
+    if not isinstance(new_tags, list):
+        return
+    
+    # 清理和筛选有效的标签
+    valid_tags = []
+    for tag in new_tags:
+        if isinstance(tag, str):
+            cleaned_tag = clean_tag(tag)
+            if cleaned_tag and not is_bad_tag(cleaned_tag):
+                valid_tags.append(cleaned_tag)
+    
+    # 如果有有效的标签，更新历史记录
+    if valid_tags:
+        import random
+        
+        # 添加新的标签
+        history_tags.update(valid_tags)
+        
+        # 如果历史标签数量超过5000，随机删除多余的标签
+        MAX_TAGS = 5000
+        if len(history_tags) > MAX_TAGS:
+            excess = len(history_tags) - MAX_TAGS
+            # 随机删除多余的标签
+            tags_to_remove = random.sample(list(history_tags), excess)
+            for tag in tags_to_remove:
+                history_tags.remove(tag)
+        
+        # 保存更新后的历史记录
+        save_history_tags()
+
+# 初始化标签翻译字典和历史标签
+load_translations()
+load_history_tags()
+
 def read_json(path: str):
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -34,7 +132,7 @@ def read_json(path: str):
 
 def write_json(path: str, obj):
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=2)
+        json.dump(obj, f, ensure_ascii=False)
 
 def read_text(path: str):
     try:
@@ -266,6 +364,10 @@ def update_font_metadata(font_path: str, out_text: str, rules: dict):
         before_obj["tags"] = merged
     write_json(meta_path, before_obj)
     final_tags = before_obj.get("tags") if isinstance(before_obj.get("tags"), list) else []
+    
+    # 更新历史标签记录
+    update_history_tags(final_tags)
+    
     return meta_path, existing_clean, final_tags
 
 def get_clipboard_text():
@@ -396,6 +498,8 @@ def check_service_with_retry(base_url: str, timeout: float, retries: int, delay:
 def clean_tag(s: str):
     s = s.strip().strip('"').strip("'")
     s = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", s)
+    # 删除异常符号：+，！，/，\，@，#，* 等
+    s = re.sub(r"[+!\/\\@#*]", "", s)
     s = s.replace("\r", " ").replace("\n", " ")
     s = " ".join(s.split())
     return s
@@ -477,9 +581,11 @@ def dedup_tags(items):
         s = clean_tag(x)
         if not s or is_bad_tag(s):
             continue
-        if s not in seen:
-            seen.add(s)
-            result.append(s)
+        # 翻译标签，如果在翻译字典中存在
+        translated_tag = translations.get(s, s)
+        if translated_tag not in seen:
+            seen.add(translated_tag)
+            result.append(translated_tag)
     return result
 
 def parse_output_to_tags(text: str):
@@ -564,6 +670,10 @@ def update_tags_json(image_path: str, new_text: str, rules: dict):
         obj["tags"] = merged
     write_json(p, obj)
     final_tags = obj.get("tags") if isinstance(obj.get("tags"), list) else []
+    
+    # 更新历史标签记录
+    update_history_tags(final_tags)
+    
     return p, existing_clean, final_tags
 
 def extract_tags_from_text(text: str):
@@ -600,17 +710,35 @@ def parse_paths(text: str):
             continue
         ext = os.path.splitext(s)[1].lower()
         if os.path.isfile(s):
-            if ext in [
-                ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".ico",
-                ".ttf", ".otf", ".ttc", ".woff", ".woff2"
-            ]:
-                items.append(s)
+            # 支持所有存在的文件格式
+            items.append(s)
         else:
             if ext in [
                 ".ttf", ".otf", ".ttc", ".woff", ".woff2"
             ]:
                 items.append(s)
     return items
+
+def find_thumbnail(file_path: str):
+    """在给定文件的路径下查找名称包含thumbnail的图片"""
+    # 获取文件所在目录
+    dir_path = os.path.dirname(file_path)
+    
+    # 定义支持的图片扩展名
+    image_exts = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".ico"]
+    
+    # 遍历目录下的所有文件
+    for file_name in os.listdir(dir_path):
+        # 检查文件名是否包含thumbnail（不区分大小写）
+        if "thumbnail" in file_name.lower():
+            # 检查文件是否是图片格式
+            ext = os.path.splitext(file_name)[1].lower()
+            if ext in image_exts:
+                # 返回完整的文件路径
+                return os.path.join(dir_path, file_name)
+    
+    # 如果没有找到匹配的文件，返回None
+    return None
 
 def load_config(path: str):
     cfg = read_json(path) or {}
@@ -705,11 +833,26 @@ def main():
     if cfg.get("max_tokens"):
         extras["max_tokens"] = cfg["max_tokens"]
     paths = []
-    if args.paths:
-        paths = parse_paths("\n".join(args.paths))
-    else:
-        text = get_clipboard_text()
-        paths = parse_paths(text)
+    text = get_clipboard_text()
+    paths = parse_paths(text)
+    
+    # 处理目录路径，查找其中的图片文件
+    processed_paths = []
+    for p in paths:
+        if os.path.isdir(p):
+            # 如果是目录，查找其中的图片文件
+            for file in os.listdir(p):
+                file_path = os.path.join(p, file)
+                if os.path.isfile(file_path):
+                    ext = os.path.splitext(file_path)[1].lower()
+                    if ext in [
+                        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".ico"
+                    ]:
+                        processed_paths.append(file_path)
+        else:
+            processed_paths.append(p)
+    
+    paths = processed_paths
     if not paths:
         print("剪贴板未检测到有效路径")
         sys.exit(2)
@@ -735,6 +878,16 @@ def main():
             usage = None
             ext = os.path.splitext(p)[1].lower()
             remote = p.startswith("http://") or p.startswith("https://")
+            
+            # 检查是否为已知格式
+            known_extensions = [".ttf", ".otf", ".ttc", ".woff", ".woff2", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".ico"]
+            
+            # 对于其他格式文件，查找是否存在thumbnail图片
+            thumbnail_path = None
+            if ext not in known_extensions and not remote:
+                thumbnail_path = find_thumbnail(p)
+                print(f"检测到其他格式文件: {p}，查找thumbnail图片: {'找到' if thumbnail_path else '未找到'}")
+            
             if ext in [".ttf", ".otf", ".ttc", ".woff", ".woff2"]:
                 data_url = ""
             else:
@@ -747,7 +900,11 @@ def main():
                     else:
                         data_url = p
                 else:
-                    data_url = image_to_data_url(p)
+                    # 如果存在thumbnail图片，使用thumbnail图片生成data_url
+                    if thumbnail_path:
+                        data_url = image_to_data_url(thumbnail_path)
+                    else:
+                        data_url = image_to_data_url(p)
             if ext not in [".ttf", ".otf", ".ttc", ".woff", ".woff2"]:
                 mname = (cfg_effective.get("model") or "").strip()
                 prov = (cfg_effective.get("provider") or "").strip().lower()
@@ -842,6 +999,10 @@ def main():
                     "attempts": attempts,
                     "cost_seconds": round(item_cost, 3)
                 })
+                
+                # 更新历史标签记录
+                update_history_tags(incoming_tags)
+                
                 continue
             d = os.path.dirname(p)
             meta_path = os.path.join(d, "metadata.json")
